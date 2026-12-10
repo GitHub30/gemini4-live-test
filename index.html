@@ -145,7 +145,24 @@ const els = { apiKey:$("apiKey"), model:$("model"), customModel:$("customModel")
   temperature:$("temperature"), tempVal:$("tempVal"), modality:$("modality"), inTx:$("inTx"), outTx:$("outTx"), vad:$("vad"), search:$("search"), autoVoice:$("autoVoice"), autoMic:$("autoMic"),
   connectBtn:$("connectBtn"), micBtn:$("micBtn"), camBtn:$("camBtn"), screenBtn:$("screenBtn"), textIn:$("textIn"), sendBtn:$("sendBtn"),
   log:$("log"), status:$("status"), preview:$("preview"), meter:$("meter") };
-VOICES.forEach(v => els.voice.add(new Option(v, v)));
+// 人気ボイス (日本語の会話でよく使われる定番) + 公式の声の特徴
+const POPULAR_VOICES = [
+  { label: "人気・女性系", voices: [["Zephyr","ゼファー","明るい"],["Aoede","アオエデ","さわやか"],["Kore","コレ","しっかりした"],["Leda","レダ","若々しい"]] },
+  { label: "人気・男性系", voices: [["Puck","パック","陽気な"],["Charon","カロン","情報豊富な"],["Fenrir","フェンリル","興奮しやすい"]] },
+];
+const VOICE_TRAITS = { Orus:"しっかりした", Callirrhoe:"のんびりした", Autonoe:"明るい", Enceladus:"息まじりの", Iapetus:"クリアな", Umbriel:"のんびりした",
+  Algieba:"なめらかな", Despina:"なめらかな", Erinome:"クリアな", Algenib:"しゃがれた", Rasalgethi:"情報豊富な", Laomedeia:"陽気な", Achernar:"やわらかい",
+  Alnilam:"しっかりした", Schedar:"落ち着いた", Gacrux:"成熟した", Pulcherrima:"前向きな", Achird:"フレンドリーな", Zubenelgenubi:"カジュアルな",
+  Vindemiatrix:"穏やかな", Sadachbia:"生き生きした", Sadaltager:"知的な", Sulafat:"温かい" };
+const popularNames = new Set();
+for (const g of POPULAR_VOICES) {
+  const og = document.createElement("optgroup"); og.label = "★ " + g.label;
+  for (const [v, kana, trait] of g.voices) { og.appendChild(new Option(`${v}（${kana}）— ${trait}`, v)); popularNames.add(v); }
+  els.voice.appendChild(og);
+}
+const otherGroup = document.createElement("optgroup"); otherGroup.label = "その他";
+VOICES.filter(v => !popularNames.has(v)).forEach(v => otherGroup.appendChild(new Option(VOICE_TRAITS[v] ? `${v} — ${VOICE_TRAITS[v]}` : v, v)));
+els.voice.appendChild(otherGroup);
 const AUTO_VOICES = ["Zephyr","Aoede","Kore","Leda","Puck","Charon","Fenrir"];
 
 // ---- settings persistence ----
@@ -153,7 +170,7 @@ const SETTINGS = ["apiKey","model","customModel","lang","voice","system","temper
 function loadSettings() {
   const s = JSON.parse(localStorage.getItem("g4live") || "{}");
   for (const k of SETTINGS) if (k in s) { const e = els[k]; e.type === "checkbox" ? e.checked = s[k] : e.value = s[k]; }
-  if (!s.voice) els.voice.value = "Puck";
+  if (!s.voice || !els.voice.value) els.voice.value = "Zephyr";
   els.tempVal.textContent = Number(els.temperature.value).toFixed(1);
   els.customModel.style.display = els.model.value === "__custom" ? "" : "none";
 }
