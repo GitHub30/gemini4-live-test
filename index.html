@@ -94,6 +94,9 @@
 
     <label for="voice">音声 (voiceName)</label>
     <select id="voice"></select>
+    <label class="check"><input type="checkbox" id="autoVoice" checked> ターンごとに音声を自動切替</label>
+    <div class="hint">応答が終わるたびに会話の文脈を保ったまま次の音声へ切り替えます (Zephyr → Aoede → Kore → Leda → Puck → Charon → Fenrir)。</div>
+    <label class="check"><input type="checkbox" id="autoMic" checked> 接続時にマイクを自動で ON</label>
 
     <label for="system">システム指示</label>
     <textarea id="system" placeholder="例: あなたはフレンドリーなアシスタントです。簡潔に答えてください。"></textarea>
@@ -139,13 +142,14 @@
 const VOICES = ["Puck","Charon","Kore","Fenrir","Aoede","Leda","Orus","Zephyr","Callirrhoe","Autonoe","Enceladus","Iapetus","Umbriel","Algieba","Despina","Erinome","Algenib","Rasalgethi","Laomedeia","Achernar","Alnilam","Schedar","Gacrux","Pulcherrima","Achird","Zubenelgenubi","Vindemiatrix","Sadachbia","Sadaltager","Sulafat"];
 const $ = id => document.getElementById(id);
 const els = { apiKey:$("apiKey"), model:$("model"), customModel:$("customModel"), lang:$("lang"), voice:$("voice"), system:$("system"),
-  temperature:$("temperature"), tempVal:$("tempVal"), modality:$("modality"), inTx:$("inTx"), outTx:$("outTx"), vad:$("vad"), search:$("search"),
+  temperature:$("temperature"), tempVal:$("tempVal"), modality:$("modality"), inTx:$("inTx"), outTx:$("outTx"), vad:$("vad"), search:$("search"), autoVoice:$("autoVoice"), autoMic:$("autoMic"),
   connectBtn:$("connectBtn"), micBtn:$("micBtn"), camBtn:$("camBtn"), screenBtn:$("screenBtn"), textIn:$("textIn"), sendBtn:$("sendBtn"),
   log:$("log"), status:$("status"), preview:$("preview"), meter:$("meter") };
 VOICES.forEach(v => els.voice.add(new Option(v, v)));
+const AUTO_VOICES = ["Zephyr","Aoede","Kore","Leda","Puck","Charon","Fenrir"];
 
 // ---- settings persistence ----
-const SETTINGS = ["apiKey","model","customModel","lang","voice","system","temperature","modality","inTx","outTx","vad","search"];
+const SETTINGS = ["apiKey","model","customModel","lang","voice","system","temperature","modality","inTx","outTx","vad","search","autoVoice","autoMic"];
 function loadSettings() {
   const s = JSON.parse(localStorage.getItem("g4live") || "{}");
   for (const k of SETTINGS) if (k in s) { const e = els[k]; e.type === "checkbox" ? e.checked = s[k] : e.value = s[k]; }
@@ -259,8 +263,11 @@ function stopVideo() {
 }
 
 // ---- websocket ----
-let ws = null;
-function send(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
+let ws = null, resumeHandle = null, curVoice = null, switching = false, switchTimer = null, modelBusy = false, pending = [];
+function send(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN && !switching) ws.send(JSON.stringify(obj));
+  else if (switching && obj.realtimeInput && pending.length < 200) pending.push(obj); // keep mic audio during voice switch
+}
 function setConnected(on) {
   els.connectBtn.textContent = on ? "切断" : "接続";
   els.connectBtn.className = on ? "danger" : "primary";
@@ -269,15 +276,17 @@ function setConnected(on) {
   els.textIn.disabled = els.sendBtn.disabled = !textOk;
   els.textIn.placeholder = on && !textOk ? "このモデルは音声入力のみ対応です" : "メッセージを入力して Enter";
 }
+const autoVoiceOn = () => els.autoVoice.checked && els.modality.value === "AUDIO";
+function showStatus() { setStatus(`接続中: ${modelName()} / ${els.lang.value || "auto"} / ${curVoice}${autoVoiceOn() ? " (自動切替)" : ""}`, "on"); }
 
 function buildSetup() {
   const audio = els.modality.value === "AUDIO";
   const gen = { responseModalities: [els.modality.value], temperature: Number(els.temperature.value) };
   if (audio) {
-    gen.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: els.voice.value } } };
+    gen.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: curVoice } } };
     if (els.lang.value) gen.speechConfig.languageCode = els.lang.value;
   }
-  const setup = { model: "models/" + modelName(), generationConfig: gen };
+  const setup = { model: "models/" + modelName(), generationConfig: gen, sessionResumption: resumeHandle ? { handle: resumeHandle } : {} };
   let sys = els.system.value.trim();
   if (els.lang.value && !/translate/.test(modelName())) {
     const langLabel = els.lang.options[els.lang.selectedIndex].text;
@@ -291,25 +300,31 @@ function buildSetup() {
   return setup;
 }
 
-function connect() {
-  const key = els.apiKey.value.trim();
-  if (!key) { addMsg("err", "API キーを入力してください。"); return; }
-  if (!modelName()) { addMsg("err", "モデル名を入力してください。"); return; }
-  saveSettings(); ensurePlayCtx();
-  setStatus("接続中…");
-  ws = new WebSocket("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(key));
-  ws.onopen = () => send({ setup: buildSetup() });
-  ws.onmessage = async ev => {
+function openSocket() {
+  const sock = new WebSocket("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(els.apiKey.value.trim()));
+  ws = sock;
+  sock.onopen = () => sock.send(JSON.stringify({ setup: buildSetup() }));
+  sock.onmessage = async ev => {
+    if (ws !== sock) return;
     const raw = typeof ev.data === "string" ? ev.data : await ev.data.text();
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.setupComplete) {
-      setStatus(`接続中: ${modelName()} / ${els.lang.value || "auto"} / ${els.voice.value}`, "on"); setConnected(true);
-      addMsg("sys", `セッション開始 (${modelName()})`);
-      if (!els.vad.checked) addMsg("sys", "VAD 無効: マイク停止で発話終了を通知します。");
+      const wasSwitch = switching; switching = false;
+      showStatus(); setConnected(true);
+      if (wasSwitch) {
+        addMsg("sys", `🔊 音声を ${curVoice} に切り替えました`);
+        const q = pending; pending = []; q.forEach(send);
+      } else {
+        addMsg("sys", `セッション開始 (${modelName()} / ${curVoice})`);
+        if (!els.vad.checked) addMsg("sys", "VAD 無効: マイク停止で発話終了を通知します。");
+        if (els.autoMic.checked && !micStream) els.micBtn.click();
+      }
       return;
     }
+    if (m.sessionResumptionUpdate?.newHandle) resumeHandle = m.sessionResumptionUpdate.newHandle;
     const sc = m.serverContent;
     if (sc) {
+      if (sc.modelTurn || sc.outputTranscription) { modelBusy = true; clearTimeout(switchTimer); }
       if (sc.interrupted) { stopPlayback(); curModel = null; }
       if (sc.inputTranscription?.text) appendTo("user", sc.inputTranscription.text);
       if (sc.outputTranscription?.text) appendTo("model", sc.outputTranscription.text);
@@ -317,20 +332,48 @@ function connect() {
         if (p.inlineData?.data) playPcm(p.inlineData.data, p.inlineData.mimeType);
         else if (p.text && !p.thought) appendTo("model", p.text);
       }
-      if (sc.turnComplete || sc.generationComplete) { curModel = null; curUser = null; }
+      if (sc.turnComplete) { curModel = null; curUser = null; modelBusy = false; scheduleVoiceSwitch(); }
     }
     if (m.goAway) addMsg("sys", `サーバーがまもなく切断します (残り ${m.goAway.timeLeft || "?"})`);
   };
-  ws.onerror = () => setStatus("エラー", "err");
-  ws.onclose = ev => {
+  sock.onerror = () => { if (ws === sock) setStatus("エラー", "err"); };
+  sock.onclose = ev => {
+    if (ws !== sock) return; // replaced by a voice switch
+    clearTimeout(switchTimer); switching = false; pending = [];
     stopMic(false); stopVideo(); stopPlayback(); setConnected(false);
     setStatus("未接続", ev.code === 1000 ? "" : "err");
     addMsg(ev.code === 1000 ? "sys" : "err", `切断されました (code ${ev.code}${ev.reason ? ": " + ev.reason : ""})`);
-    ws = null; curUser = curModel = null;
+    ws = null; resumeHandle = null; curUser = curModel = null;
   };
 }
 
-els.connectBtn.onclick = () => ws ? ws.close(1000) : connect();
+// After each turn, once the reply has finished playing, reconnect with the next voice (context kept via session resumption).
+function scheduleVoiceSwitch() {
+  clearTimeout(switchTimer);
+  if (!autoVoiceOn() || !ws) return;
+  const wait = playCtx ? Math.max(0, playTime - playCtx.currentTime) * 1000 + 400 : 400;
+  switchTimer = setTimeout(() => {
+    if (!ws || modelBusy || !resumeHandle) return;
+    if (playCtx && playTime - playCtx.currentTime > 0.05) return scheduleVoiceSwitch();
+    const i = AUTO_VOICES.indexOf(curVoice);
+    curVoice = AUTO_VOICES[(i + 1) % AUTO_VOICES.length];
+    els.voice.value = curVoice; saveSettings();
+    const old = ws; switching = true;
+    openSocket();
+    old.close(1000);
+  }, wait);
+}
+
+function connect() {
+  if (!els.apiKey.value.trim()) { addMsg("err", "API キーを入力してください。"); return; }
+  if (!modelName()) { addMsg("err", "モデル名を入力してください。"); return; }
+  saveSettings(); ensurePlayCtx();
+  curVoice = els.voice.value; resumeHandle = null; switching = false; pending = [];
+  setStatus("接続中…");
+  openSocket();
+}
+
+els.connectBtn.onclick = () => { if (ws) { const w = ws; w.close(1000); } else connect(); };
 els.micBtn.onclick = async () => {
   try {
     if (micStream) { stopMic(); if (!els.vad.checked) send({ realtimeInput: { activityEnd: {} } }); }
