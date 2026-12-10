@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemini 4 Live Chat</title>
+<style>
+  :root { --bg:#111418; --panel:#1b2027; --line:#2c333d; --fg:#e6e9ee; --mute:#9aa4b2; --acc:#5b9cff; --user:#24456f; --model:#2a2f37; --err:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  #status { font-size:13px; color:var(--mute); }
+  #status.on { color:#5fd38d; } #status.err { color:var(--err); }
+  main { display:grid; grid-template-columns:320px 1fr; height:calc(100vh - 53px); }
+  aside { border-right:1px solid var(--line); padding:14px; overflow:auto; background:var(--panel); }
+  label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
+  input, select, textarea, button { font:inherit; color:var(--fg); background:#0d1014; border:1px solid var(--line); border-radius:6px; padding:7px 9px; width:100%; }
+  textarea { resize:vertical; min-height:70px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row > * { flex:1; }
+  .check { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--fg); margin:8px 0 0; }
+  .check input { width:auto; }
+  button { cursor:pointer; background:#232a33; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+  button.danger { background:#7a2730; border-color:#7a2730; }
+  button.active { background:#2f7d4f; border-color:#2f7d4f; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .hint { font-size:11px; color:var(--mute); margin-top:4px; line-height:1.5; }
+  section.chat { display:flex; flex-direction:column; min-width:0; }
+  #log { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:78%; padding:9px 12px; border-radius:10px; white-space:pre-wrap; line-height:1.55; word-break:break-word; }
+  .msg.user { align-self:flex-end; background:var(--user); }
+  .msg.model { align-self:flex-start; background:var(--model); }
+  .msg.sys { align-self:center; background:transparent; color:var(--mute); font-size:12px; }
+  .msg.err { align-self:center; color:var(--err); font-size:13px; }
+  .msg .who { font-size:11px; color:var(--mute); display:block; margin-bottom:2px; }
+  #preview { display:none; max-height:180px; margin:0 16px; border-radius:8px; border:1px solid var(--line); align-self:flex-start; }
+  .controls { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); flex-wrap:wrap; }
+  .controls input { flex:1; min-width:200px; }
+  .controls button { width:auto; }
+  #meter { height:4px; background:var(--acc); width:0; transition:width .08s; }
+  @media (max-width: 800px) { main { grid-template-columns:1fr; height:auto; } aside { border-right:none; border-bottom:1px solid var(--line); } section.chat { height:80vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Gemini 4 Live Chat</h1>
+  <span id="status">未接続</span>
+</header>
+<main>
+  <aside>
+    <label for="apiKey">Gemini API キー</label>
+    <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off">
+    <div class="hint">キーはこのブラウザの localStorage にのみ保存され、Google の API 以外には送信されません。</div>
+
+    <label for="model">モデル</label>
+    <select id="model">
+      <option value="gemini-4-live">Gemini 4 Live (gemini-4-live)</option>
+      <option value="gemini-4-live-translate">Gemini 4 Live Translate (音声入力のみ)</option>
+      <option value="gemini-3.8-live">Gemini 3.8 Live</option>
+      <option value="gemini-3.8-live-extended-thinking">Gemini 3.8 Live Extended Thinking</option>
+      <option value="gemini-3.1-flash-live-preview">Gemini 3.1 Flash Live Preview</option>
+      <option value="gemini-2.5-flash-native-audio-latest">Gemini 2.5 Flash Native Audio</option>
+      <option value="__custom">カスタム…</option>
+    </select>
+    <input id="customModel" placeholder="models/ 以降のモデル名" style="display:none;margin-top:6px">
+
+    <label for="lang">応答言語 (languageCode)</label>
+    <select id="lang">
+      <option value="ja-JP">日本語 (ja-JP)</option>
+      <option value="en-US">English (en-US)</option>
+      <option value="en-GB">English (en-GB)</option>
+      <option value="en-IN">English (en-IN)</option>
+      <option value="zh-CN">中文 普通话 (zh-CN)</option>
+      <option value="ko-KR">한국어 (ko-KR)</option>
+      <option value="es-ES">Español (es-ES)</option>
+      <option value="es-US">Español (es-US)</option>
+      <option value="fr-FR">Français (fr-FR)</option>
+      <option value="de-DE">Deutsch (de-DE)</option>
+      <option value="it-IT">Italiano (it-IT)</option>
+      <option value="pt-BR">Português (pt-BR)</option>
+      <option value="ru-RU">Русский (ru-RU)</option>
+      <option value="hi-IN">हिन्दी (hi-IN)</option>
+      <option value="ar-XA">العربية (ar-XA)</option>
+      <option value="id-ID">Bahasa Indonesia (id-ID)</option>
+      <option value="th-TH">ไทย (th-TH)</option>
+      <option value="vi-VN">Tiếng Việt (vi-VN)</option>
+      <option value="tr-TR">Türkçe (tr-TR)</option>
+      <option value="nl-NL">Nederlands (nl-NL)</option>
+      <option value="pl-PL">Polski (pl-PL)</option>
+      <option value="">自動 (指定しない)</option>
+    </select>
+
+    <label for="voice">音声 (voiceName)</label>
+    <select id="voice"></select>
+
+    <label for="system">システム指示</label>
+    <textarea id="system" placeholder="例: あなたはフレンドリーなアシスタントです。簡潔に答えてください。"></textarea>
+
+    <div class="row">
+      <div><label for="temperature">temperature: <span id="tempVal">1.0</span></label>
+        <input id="temperature" type="range" min="0" max="2" step="0.1" value="1"></div>
+    </div>
+
+    <label for="modality">応答モダリティ</label>
+    <select id="modality">
+      <option value="AUDIO">音声 (AUDIO)</option>
+      <option value="TEXT">テキスト (TEXT)</option>
+    </select>
+    <div class="hint">TEXT 非対応のモデルでは接続時にエラーになります。</div>
+
+    <label class="check"><input type="checkbox" id="inTx" checked> 入力音声の文字起こし</label>
+    <label class="check"><input type="checkbox" id="outTx" checked> 出力音声の文字起こし</label>
+    <label class="check"><input type="checkbox" id="vad" checked> 自動発話検出 (VAD)</label>
+    <label class="check"><input type="checkbox" id="search"> Google 検索ツール</label>
+
+    <div style="margin-top:14px" class="row">
+      <button id="connectBtn" class="primary">接続</button>
+    </div>
+    <div class="hint">設定を変更した場合は再接続すると反映されます。</div>
+  </aside>
+
+  <section class="chat">
+    <div id="meter"></div>
+    <div id="log"></div>
+    <video id="preview" autoplay muted playsinline></video>
+    <div class="controls">
+      <button id="micBtn" disabled>🎤 マイク</button>
+      <button id="camBtn" disabled>📷 カメラ</button>
+      <button id="screenBtn" disabled>🖥 画面共有</button>
+      <input id="textIn" placeholder="メッセージを入力して Enter" disabled>
+      <button id="sendBtn" disabled>送信</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const VOICES = ["Puck","Charon","Kore","Fenrir","Aoede","Leda","Orus","Zephyr","Callirrhoe","Autonoe","Enceladus","Iapetus","Umbriel","Algieba","Despina","Erinome","Algenib","Rasalgethi","Laomedeia","Achernar","Alnilam","Schedar","Gacrux","Pulcherrima","Achird","Zubenelgenubi","Vindemiatrix","Sadachbia","Sadaltager","Sulafat"];
+const $ = id => document.getElementById(id);
+const els = { apiKey:$("apiKey"), model:$("model"), customModel:$("customModel"), lang:$("lang"), voice:$("voice"), system:$("system"),
+  temperature:$("temperature"), tempVal:$("tempVal"), modality:$("modality"), inTx:$("inTx"), outTx:$("outTx"), vad:$("vad"), search:$("search"),
+  connectBtn:$("connectBtn"), micBtn:$("micBtn"), camBtn:$("camBtn"), screenBtn:$("screenBtn"), textIn:$("textIn"), sendBtn:$("sendBtn"),
+  log:$("log"), status:$("status"), preview:$("preview"), meter:$("meter") };
+VOICES.forEach(v => els.voice.add(new Option(v, v)));
+
+// ---- settings persistence ----
+const SETTINGS = ["apiKey","model","customModel","lang","voice","system","temperature","modality","inTx","outTx","vad","search"];
+function loadSettings() {
+  const s = JSON.parse(localStorage.getItem("g4live") || "{}");
+  for (const k of SETTINGS) if (k in s) { const e = els[k]; e.type === "checkbox" ? e.checked = s[k] : e.value = s[k]; }
+  if (!s.voice) els.voice.value = "Puck";
+  els.tempVal.textContent = Number(els.temperature.value).toFixed(1);
+  els.customModel.style.display = els.model.value === "__custom" ? "" : "none";
+}
+function saveSettings() {
+  const s = {}; for (const k of SETTINGS) { const e = els[k]; s[k] = e.type === "checkbox" ? e.checked : e.value; }
+  localStorage.setItem("g4live", JSON.stringify(s));
+}
+SETTINGS.forEach(k => els[k].addEventListener("change", saveSettings));
+els.temperature.addEventListener("input", () => els.tempVal.textContent = Number(els.temperature.value).toFixed(1));
+els.model.addEventListener("change", () => els.customModel.style.display = els.model.value === "__custom" ? "" : "none");
+loadSettings();
+
+const modelName = () => els.model.value === "__custom" ? els.customModel.value.trim().replace(/^models\//, "") : els.model.value;
+const audioOnlyInput = () => /translate|transcribe/.test(modelName());
+
+// ---- chat log ----
+let curUser = null, curModel = null;
+function addMsg(cls, text, who) {
+  const d = document.createElement("div"); d.className = "msg " + cls;
+  if (who) { const w = document.createElement("span"); w.className = "who"; w.textContent = who; d.appendChild(w); }
+  const t = document.createElement("span"); t.textContent = text; d.appendChild(t);
+  els.log.appendChild(d); els.log.scrollTop = els.log.scrollHeight; return t;
+}
+function appendTo(kind, text) {
+  if (!text) return;
+  if (kind === "user") { if (!curUser) curUser = addMsg("user", "", "あなた"); curUser.textContent += text; }
+  else { curUser = null; if (!curModel) curModel = addMsg("model", "", "Gemini"); curModel.textContent += text; }
+  els.log.scrollTop = els.log.scrollHeight;
+}
+function setStatus(text, cls = "") { els.status.textContent = text; els.status.className = cls; }
+
+// ---- audio playback (24 kHz PCM16) ----
+let playCtx = null, playTime = 0, playing = [];
+function ensurePlayCtx() { if (!playCtx) playCtx = new AudioContext({ sampleRate: 24000 }); if (playCtx.state === "suspended") playCtx.resume(); }
+function playPcm(b64, mime) {
+  ensurePlayCtx();
+  const rate = Number((/rate=(\d+)/.exec(mime || "") || [])[1] || 24000);
+  const bin = atob(b64), n = bin.length >> 1, buf = playCtx.createBuffer(1, n, rate), ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8); if (v >= 32768) v -= 65536; ch[i] = v / 32768; }
+  const src = playCtx.createBufferSource(); src.buffer = buf; src.connect(playCtx.destination);
+  playTime = Math.max(playTime, playCtx.currentTime + 0.02); src.start(playTime); playTime += buf.duration;
+  playing.push(src); src.onended = () => playing = playing.filter(s => s !== src);
+}
+function stopPlayback() { playing.forEach(s => { try { s.stop(); } catch {} }); playing = []; if (playCtx) playTime = playCtx.currentTime; }
+
+// ---- mic capture (16 kHz PCM16) ----
+const WORKLET = `
+class Rec extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / 16000; this.pos = 0; this.out = []; }
+  process(inputs) {
+    const ch = inputs[0][0]; if (!ch) return true;
+    let peak = 0;
+    for (; this.pos < ch.length; this.pos += this.ratio) {
+      const s = Math.max(-1, Math.min(1, ch[Math.floor(this.pos)])); peak = Math.max(peak, Math.abs(s));
+      this.out.push(s < 0 ? s * 32768 : s * 32767);
+    }
+    this.pos -= ch.length;
+    if (this.out.length >= 1600) { this.port.postMessage({ pcm: Int16Array.from(this.out).buffer, peak }); this.out = []; }
+    return true;
+  }
+}
+registerProcessor("rec", Rec);`;
+let micCtx = null, micStream = null, micNode = null;
+function b64FromBuffer(buf) { const u = new Uint8Array(buf); let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+async function startMic() {
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  micCtx = new AudioContext();
+  await micCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+  micNode = new AudioWorkletNode(micCtx, "rec");
+  micNode.port.onmessage = e => {
+    els.meter.style.width = Math.min(100, e.data.peak * 200) + "%";
+    send({ realtimeInput: { audio: { data: b64FromBuffer(e.data.pcm), mimeType: "audio/pcm;rate=16000" } } });
+  };
+  micCtx.createMediaStreamSource(micStream).connect(micNode);
+  els.micBtn.classList.add("active"); els.micBtn.textContent = "🎤 マイク停止";
+}
+function stopMic(notify = true) {
+  if (!micStream) return;
+  micStream.getTracks().forEach(t => t.stop()); micCtx.close(); micStream = micCtx = micNode = null;
+  els.meter.style.width = "0"; els.micBtn.classList.remove("active"); els.micBtn.textContent = "🎤 マイク";
+  if (notify) send({ realtimeInput: { audioStreamEnd: true } });
+}
+
+// ---- video (camera / screen, 1 fps JPEG) ----
+let videoStream = null, videoTimer = null, videoKind = null;
+const canvas = document.createElement("canvas");
+async function startVideo(kind) {
+  stopVideo();
+  videoStream = kind === "screen" ? await navigator.mediaDevices.getDisplayMedia({ video: true })
+                                  : await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+  videoKind = kind; els.preview.srcObject = videoStream; els.preview.style.display = "block";
+  videoStream.getVideoTracks()[0].onended = stopVideo;
+  (kind === "screen" ? els.screenBtn : els.camBtn).classList.add("active");
+  videoTimer = setInterval(() => {
+    const v = els.preview; if (!v.videoWidth) return;
+    const scale = Math.min(1, 1024 / Math.max(v.videoWidth, v.videoHeight));
+    canvas.width = v.videoWidth * scale; canvas.height = v.videoHeight * scale;
+    canvas.getContext("2d").drawImage(v, 0, 0, canvas.width, canvas.height);
+    send({ realtimeInput: { video: { data: canvas.toDataURL("image/jpeg", 0.7).split(",")[1], mimeType: "image/jpeg" } } });
+  }, 1000);
+}
+function stopVideo() {
+  clearInterval(videoTimer); videoTimer = null;
+  if (videoStream) videoStream.getTracks().forEach(t => t.stop());
+  videoStream = null; videoKind = null; els.preview.style.display = "none"; els.preview.srcObject = null;
+  els.camBtn.classList.remove("active"); els.screenBtn.classList.remove("active");
+}
+
+// ---- websocket ----
+let ws = null;
+function send(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
+function setConnected(on) {
+  els.connectBtn.textContent = on ? "切断" : "接続";
+  els.connectBtn.className = on ? "danger" : "primary";
+  els.micBtn.disabled = els.camBtn.disabled = els.screenBtn.disabled = !on;
+  const textOk = on && !audioOnlyInput();
+  els.textIn.disabled = els.sendBtn.disabled = !textOk;
+  els.textIn.placeholder = on && !textOk ? "このモデルは音声入力のみ対応です" : "メッセージを入力して Enter";
+}
+
+function buildSetup() {
+  const audio = els.modality.value === "AUDIO";
+  const gen = { responseModalities: [els.modality.value], temperature: Number(els.temperature.value) };
+  if (audio) {
+    gen.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: els.voice.value } } };
+    if (els.lang.value) gen.speechConfig.languageCode = els.lang.value;
+  }
+  const setup = { model: "models/" + modelName(), generationConfig: gen };
+  let sys = els.system.value.trim();
+  if (els.lang.value && !/translate/.test(modelName())) {
+    const langLabel = els.lang.options[els.lang.selectedIndex].text;
+    sys = (sys ? sys + "\n\n" : "") + `Respond in ${langLabel} (${els.lang.value}) unless the user asks otherwise.`;
+  }
+  if (sys) setup.systemInstruction = { parts: [{ text: sys }] };
+  if (els.inTx.checked) setup.inputAudioTranscription = {};
+  if (audio && els.outTx.checked) setup.outputAudioTranscription = {};
+  if (!els.vad.checked) setup.realtimeInputConfig = { automaticActivityDetection: { disabled: true } };
+  if (els.search.checked) setup.tools = [{ googleSearch: {} }];
+  return setup;
+}
+
+function connect() {
+  const key = els.apiKey.value.trim();
+  if (!key) { addMsg("err", "API キーを入力してください。"); return; }
+  if (!modelName()) { addMsg("err", "モデル名を入力してください。"); return; }
+  saveSettings(); ensurePlayCtx();
+  setStatus("接続中…");
+  ws = new WebSocket("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(key));
+  ws.onopen = () => send({ setup: buildSetup() });
+  ws.onmessage = async ev => {
+    const raw = typeof ev.data === "string" ? ev.data : await ev.data.text();
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m.setupComplete) {
+      setStatus(`接続中: ${modelName()} / ${els.lang.value || "auto"} / ${els.voice.value}`, "on"); setConnected(true);
+      addMsg("sys", `セッション開始 (${modelName()})`);
+      if (!els.vad.checked) addMsg("sys", "VAD 無効: マイク停止で発話終了を通知します。");
+      return;
+    }
+    const sc = m.serverContent;
+    if (sc) {
+      if (sc.interrupted) { stopPlayback(); curModel = null; }
+      if (sc.inputTranscription?.text) appendTo("user", sc.inputTranscription.text);
+      if (sc.outputTranscription?.text) appendTo("model", sc.outputTranscription.text);
+      for (const p of sc.modelTurn?.parts || []) {
+        if (p.inlineData?.data) playPcm(p.inlineData.data, p.inlineData.mimeType);
+        else if (p.text && !p.thought) appendTo("model", p.text);
+      }
+      if (sc.turnComplete || sc.generationComplete) { curModel = null; curUser = null; }
+    }
+    if (m.goAway) addMsg("sys", `サーバーがまもなく切断します (残り ${m.goAway.timeLeft || "?"})`);
+  };
+  ws.onerror = () => setStatus("エラー", "err");
+  ws.onclose = ev => {
+    stopMic(false); stopVideo(); stopPlayback(); setConnected(false);
+    setStatus("未接続", ev.code === 1000 ? "" : "err");
+    addMsg(ev.code === 1000 ? "sys" : "err", `切断されました (code ${ev.code}${ev.reason ? ": " + ev.reason : ""})`);
+    ws = null; curUser = curModel = null;
+  };
+}
+
+els.connectBtn.onclick = () => ws ? ws.close(1000) : connect();
+els.micBtn.onclick = async () => {
+  try {
+    if (micStream) { stopMic(); if (!els.vad.checked) send({ realtimeInput: { activityEnd: {} } }); }
+    else { if (!els.vad.checked) send({ realtimeInput: { activityStart: {} } }); await startMic(); }
+  } catch (e) { addMsg("err", "マイクを開始できません: " + e.message); }
+};
+els.camBtn.onclick = () => (videoKind === "camera" ? stopVideo() : startVideo("camera").catch(e => addMsg("err", "カメラを開始できません: " + e.message)));
+els.screenBtn.onclick = () => (videoKind === "screen" ? stopVideo() : startVideo("screen").catch(e => addMsg("err", "画面共有を開始できません: " + e.message)));
+function sendText() {
+  const t = els.textIn.value.trim(); if (!t) return;
+  stopPlayback(); curUser = null; curModel = null;
+  addMsg("user", t, "あなた"); curUser = null;
+  send({ realtimeInput: { text: t } }); els.textIn.value = "";
+}
+els.sendBtn.onclick = sendText;
+els.textIn.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) sendText(); });
+</script>
+</body>
+</html>
