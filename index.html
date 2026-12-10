@@ -194,8 +194,20 @@ function addMsg(cls, text, who) {
   const t = document.createElement("span"); t.textContent = text; d.appendChild(t);
   els.log.appendChild(d); els.log.scrollTop = els.log.scrollHeight; return t;
 }
+// Conversation history, handed to the new session when the voice changes
+// (a resumed session keeps its original voice, so a voice change needs a fresh session).
+let history = [];
+function addHistory(role, text) {
+  if (!text) return;
+  const last = history[history.length - 1];
+  if (last && last.role === role) last.parts[0].text += text;
+  else history.push({ role, parts: [{ text }] });
+  if (history.length > 60) history = history.slice(-60);
+  if (history[0]?.role === "model") history.shift();
+}
 function appendTo(kind, text) {
   if (!text) return;
+  addHistory(kind === "user" ? "user" : "model", text);
   if (kind === "user") { if (!curUser) curUser = addMsg("user", "", "あなた"); curUser.textContent += text; }
   else { curUser = null; if (!curModel) curModel = addMsg("model", "", "Gemini"); curModel.textContent += text; }
   els.log.scrollTop = els.log.scrollHeight;
@@ -280,7 +292,7 @@ function stopVideo() {
 }
 
 // ---- websocket ----
-let ws = null, resumeHandle = null, curVoice = null, switching = false, switchTimer = null, modelBusy = false, pending = [];
+let ws = null, curVoice = null, switching = false, switchTimer = null, modelBusy = false, pending = [];
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN && !switching) ws.send(JSON.stringify(obj));
   else if (switching && obj.realtimeInput && pending.length < 200) pending.push(obj); // keep mic audio during voice switch
@@ -303,7 +315,7 @@ function buildSetup() {
     gen.speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: curVoice } } };
     if (els.lang.value) gen.speechConfig.languageCode = els.lang.value;
   }
-  const setup = { model: "models/" + modelName(), generationConfig: gen, sessionResumption: resumeHandle ? { handle: resumeHandle } : {} };
+  const setup = { model: "models/" + modelName(), generationConfig: gen, historyConfig: { initialHistoryInClientContent: true } };
   let sys = els.system.value.trim();
   if (els.lang.value && !/translate/.test(modelName())) {
     const langLabel = els.lang.options[els.lang.selectedIndex].text;
@@ -329,6 +341,7 @@ function openSocket() {
       const wasSwitch = switching; switching = false;
       showStatus(); setConnected(true);
       if (wasSwitch) {
+        if (history.length) sock.send(JSON.stringify({ clientContent: { turns: history, turnComplete: false } }));
         addMsg("sys", `🔊 音声を ${curVoice} に切り替えました`);
         const q = pending; pending = []; q.forEach(send);
       } else {
@@ -338,7 +351,6 @@ function openSocket() {
       }
       return;
     }
-    if (m.sessionResumptionUpdate?.newHandle) resumeHandle = m.sessionResumptionUpdate.newHandle;
     const sc = m.serverContent;
     if (sc) {
       if (sc.modelTurn || sc.outputTranscription) { modelBusy = true; clearTimeout(switchTimer); }
@@ -360,24 +372,38 @@ function openSocket() {
     stopMic(false); stopVideo(); stopPlayback(); setConnected(false);
     setStatus("未接続", ev.code === 1000 ? "" : "err");
     addMsg(ev.code === 1000 ? "sys" : "err", `切断されました (code ${ev.code}${ev.reason ? ": " + ev.reason : ""})`);
-    ws = null; resumeHandle = null; curUser = curModel = null;
+    ws = null; curUser = curModel = null;
   };
 }
 
-// After each turn, once the reply has finished playing, reconnect with the next voice (context kept via session resumption).
+// Start a fresh session with another voice, carrying over the conversation history.
+function switchVoice(voice) {
+  if (!ws || switching || voice === curVoice) return;
+  curVoice = voice; els.voice.value = voice; saveSettings();
+  stopPlayback();
+  const old = ws; switching = true;
+  openSocket();
+  old.close(1000);
+}
+// Voice picked from the dropdown during a session: switch now (or after the current reply).
+let manualVoice = null;
+els.voice.addEventListener("change", () => {
+  if (!ws) return;
+  manualVoice = els.voice.value;
+  if (!modelBusy) { switchVoice(manualVoice); manualVoice = null; }
+});
+// After each turn, once the reply has finished playing, move to the next voice.
 function scheduleVoiceSwitch() {
   clearTimeout(switchTimer);
-  if (!autoVoiceOn() || !ws) return;
+  if (!ws) return;
+  if (manualVoice) { const v = manualVoice; manualVoice = null; return switchVoice(v); }
+  if (!autoVoiceOn()) return;
   const wait = playCtx ? Math.max(0, playTime - playCtx.currentTime) * 1000 + 400 : 400;
   switchTimer = setTimeout(() => {
-    if (!ws || modelBusy || !resumeHandle) return;
+    if (!ws || modelBusy) return;
     if (playCtx && playTime - playCtx.currentTime > 0.05) return scheduleVoiceSwitch();
     const i = AUTO_VOICES.indexOf(curVoice);
-    curVoice = AUTO_VOICES[(i + 1) % AUTO_VOICES.length];
-    els.voice.value = curVoice; saveSettings();
-    const old = ws; switching = true;
-    openSocket();
-    old.close(1000);
+    switchVoice(AUTO_VOICES[(i + 1) % AUTO_VOICES.length]);
   }, wait);
 }
 
@@ -385,7 +411,7 @@ function connect() {
   if (!els.apiKey.value.trim()) { addMsg("err", "API キーを入力してください。"); return; }
   if (!modelName()) { addMsg("err", "モデル名を入力してください。"); return; }
   saveSettings(); ensurePlayCtx();
-  curVoice = els.voice.value; resumeHandle = null; switching = false; pending = [];
+  curVoice = els.voice.value; history = []; manualVoice = null; switching = false; pending = [];
   setStatus("接続中…");
   openSocket();
 }
@@ -402,7 +428,7 @@ els.screenBtn.onclick = () => (videoKind === "screen" ? stopVideo() : startVideo
 function sendText() {
   const t = els.textIn.value.trim(); if (!t) return;
   stopPlayback(); curUser = null; curModel = null;
-  addMsg("user", t, "あなた"); curUser = null;
+  addMsg("user", t, "あなた"); curUser = null; addHistory("user", t);
   send({ realtimeInput: { text: t } }); els.textIn.value = "";
 }
 els.sendBtn.onclick = sendText;
